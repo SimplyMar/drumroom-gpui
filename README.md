@@ -6,7 +6,7 @@ This is an independent Windows edition based on [Drumroom 0.4.1](https://github.
 
 ## Install on Windows x64
 
-[Download Drumroom GPUI Setup](https://github.com/SimplyMar/drumroom-gpui/releases/download/v0.5.1/Drumroom-GPUI-Setup-0.5.1-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom GPUI → Set up or repair local AI** from Start.
+[Download Drumroom GPUI Setup](https://github.com/SimplyMar/drumroom-gpui/releases/download/v0.5.2/Drumroom-GPUI-Setup-0.5.2-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom GPUI → Set up or repair local AI** from Start.
 
 Choose **Offline kit and saved sessions** to play immediately without downloading the AI runtime. Open **Drums** and try Kick, Snare and Hi-hat, or choose a MIDI input. The built-in electronic kit supports 22 General MIDI percussion notes, velocity and open hi-hat choking. SSD samples are separate.
 

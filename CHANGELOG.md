@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Start directly on the saved ASIO driver and handle ASIO4ALL startup resets.
+- Choose a 96-frame buffer in **Output**. The panel now shows the driver's output estimate and separates render overruns from ASIO alerts.
+
 ## 0.4.1
 
 - Save applied beat anchors, grid shift, and first downbeat in the `.iem` session. Reopen **Edit beat grid** to adjust them and render again.
