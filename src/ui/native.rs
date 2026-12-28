@@ -125,15 +125,8 @@ pub fn run(open: Option<Source>, demo: bool, low: bool) -> anyhow::Result<()> {
                     let focus = cx.focus_handle();
                     w.focus(&focus, cx);
                     let bridge = Arc::new(AtomicBool::new(false));
-                    let mut core = Studio::controller(bridge.clone(), open, demo, low);
+                    let core = Studio::controller(bridge.clone(), open, demo, low);
                     let bench = core.bench.is_some();
-                    if !bench
-                        && !std::env::args().any(|a| a == "--shared" || a == "--low-latency")
-                        && let Ok(data) = std::fs::read(pipeline::root().join("asio.json"))
-                        && let Ok(Some(name)) = serde_json::from_slice::<Option<String>>(&data)
-                    {
-                        core.asio(&bridge, name);
-                    }
                     cx.spawn(async move |weak, cx| {
                         loop {
                             cx.background_executor()
@@ -226,7 +219,7 @@ struct Desk {
     previous: u64,
 }
 impl Studio {
-    fn asio(&mut self, ctx: &impl super::Wake, name: String) {
+    pub(super) fn asio(&mut self, ctx: &impl super::Wake, name: String) {
         self.state.playing.store(false, Relaxed);
         self.state.stop_sound_check();
         self.disconnect_second_output();
@@ -504,7 +497,7 @@ impl Render for Desk {
         let rate = t.live.main_rate.load(Relaxed);
         let frames = stat.frames.load(Relaxed);
         let device = format!(
-            "{}   /   {} Hz   ·   {} fr   ·   {:.2} ms",
+            "{}   /   {} Hz   ·   {} fr   ·   {:.2} ms buffer",
             self.core.device,
             rate,
             frames,
@@ -1627,20 +1620,30 @@ impl Desk {
             "driver"
         };
         let stats = format!(
-            "{} callbacks    /    {} µs render    /    {} late    /    {} overruns & driver events    /    MMCSS {}",
+            "{} callbacks    /    {} µs render    /    {} late    /    {} overruns    /    {} ASIO alerts    /    MMCSS {}",
             st.callbacks.load(Relaxed),
             st.process_us.load(Relaxed),
             st.late.load(Relaxed),
             st.overload.load(Relaxed),
+            st.driver_alerts.load(Relaxed),
             scheduler
         );
+        let out = st.latency.load(Relaxed);
+        let detail = if matches!(c.stream, Some(PlaybackStream::Asio { .. })) && out > 0 {
+            format!(
+                "Estimated ASIO output · {:.2} ms ({} samples)",
+                out as f64 * 1000. / c.format.rate as f64,
+                out
+            )
+        } else {
+            "Shared mode uses the Windows format. The status bar shows the actual buffer."
+                .to_string()
+        };
         panel = panel
             .child(drivers)
             .child(rates)
             .child(frames)
-            .child(caption(
-                "Shared mode uses the Windows format. The status bar shows the actual buffer.",
-            ))
+            .child(caption(detail))
             .child(row().flex_wrap().child(caption(stats)).child(button(
                 cx,
                 "Reset counters",
@@ -1649,6 +1652,7 @@ impl Desk {
                     let s = &d.core.state.stats;
                     s.late.store(0, Relaxed);
                     s.overload.store(0, Relaxed);
+                    s.driver_alerts.store(0, Relaxed);
                 },
             )))
             .child(title("Windows outputs"));
