@@ -15,6 +15,7 @@ impl Studio {
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         let mut app = Self {
+            storage: Default::default(),
             drums: DrumPanel::new(state.live.clone()),
             generation: 0,
             bench: None,
@@ -37,7 +38,7 @@ impl Studio {
             settings,
             project: None,
             library: library::Store::open(
-                pipeline::root().join("session-library.json"),
+                pipeline::library_root().join("session-library.json"),
                 ctx.clone(),
             ),
             next_autosave: Instant::now() + AUTOSAVE_INTERVAL,
@@ -289,18 +290,7 @@ impl Studio {
         let retry = source.clone();
         let settings = self.settings;
         self.task(ctx, move |report| {
-            Event::Loaded((|| {
-                let session = pipeline::process(&source, settings, report)?;
-                let songs = pipeline::root().join("songs");
-                std::fs::create_dir_all(&songs)?;
-                let folder = tempfile::Builder::new().prefix("song-").tempdir_in(songs)?;
-                let mut progress = Transport::new().progress();
-                progress.loop_b = session.frames as u64;
-                let info =
-                    project::save(&folder.path().join("session.iem"), &session, progress, &[])?;
-                let _ = folder.keep();
-                Ok(info)
-            })())
+            Event::Loaded(crate::storage::import(&source, settings, report))
         });
         self.source = Some(retry);
     }
@@ -465,6 +455,12 @@ impl Studio {
     }
 
     pub(super) fn receive(&mut self, ctx: &impl Wake) {
+        if let Some(session) = self.state.session.load().as_ref()
+            && let Some(stream) = &session.stream
+            && let Some(error) = stream.error.get()
+        {
+            self.error = Some(error.clone());
+        }
         if let Some(error) = self.library.errors.try_iter().last() {
             self.library_error = Some(error);
         }
@@ -484,8 +480,16 @@ impl Studio {
                     self.progress = Some(progress);
                     continue;
                 }
+                Event::Optimized(result) => result.map(|msg| {
+                    self.notice = msg;
+                    self.storage.refresh(&self.library.data.songs);
+                }),
                 Event::Loaded(result) => result.map(|song| {
+                    self.library.data.songs.retain(|s| s.path != song.path);
                     self.library.data.songs.insert(0, song);
+                    if self.storage.open {
+                        self.storage.refresh(&self.library.data.songs);
+                    }
                     self.library.persist();
                     self.show_songs = true;
                     self.show_setlist = false;

@@ -1,9 +1,10 @@
 [package]
 name = "drumroom"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 
 [dependencies]
+zstd = "0.13"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 anyhow = "1"

@@ -2,7 +2,10 @@
 
 mod audio;
 mod bench;
+mod buffered;
+mod codec;
 mod demo;
+mod encoded;
 mod export;
 mod grid;
 mod instrument;
@@ -15,6 +18,7 @@ mod project;
 mod sequence;
 mod session;
 mod sound_check;
+mod storage;
 mod tempo;
 mod ui;
 #[cfg(windows)]
@@ -97,3 +101,6 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod checks;
+
+#[cfg(test)]
+mod storage_tests;

@@ -6,7 +6,7 @@ This is an independent Windows edition based on [Drumroom 0.4.1](https://github.
 
 ## Install on Windows x64
 
-[Download Drumroom GPUI Setup](https://github.com/SimplyMar/drumroom-gpui/releases/download/v0.5.0/Drumroom-GPUI-Setup-0.5.0-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom GPUI → Set up or repair local AI** from Start.
+[Download Drumroom GPUI Setup](https://github.com/SimplyMar/drumroom-gpui/releases/download/v0.5.1/Drumroom-GPUI-Setup-0.5.1-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom GPUI → Set up or repair local AI** from Start.
 
 Choose **Offline kit and saved sessions** to play immediately without downloading the AI runtime. Open **Drums** and try Kick, Snare and Hi-hat, or choose a MIDI input. The built-in electronic kit supports 22 General MIDI percussion notes, velocity and open hi-hat choking. SSD samples are separate.
 
@@ -22,6 +22,17 @@ Select a native ASIO driver in **Output** to use its first stereo output pair. T
 - In **Drums**, search installed VST3 instruments, play pads or use Learn to remap a MIDI input. The flash follows the latest note. Third-party sound libraries are separate.
 - In **Piano roll**, click a cell to toggle a drum event. Right-click to apply the chosen velocity. Each page spans 16 sixteenth notes. Patterns play through the live instrument and are saved with the .iem session. Separate JSON patterns are tied to the original timeline in sample frames. Live instrument audio is not printed into the REAPER stem export.
 - From the Start menu use Classic for the exact original workflows. The two interfaces share this edition's project format and library. Run one interface at a time.
+
+## Session storage
+
+Upgrade both Standard (0.4.2+) and GPUI (0.5.1+) before sharing files. Both open v1 and v2 sessions. Older releases cannot read v2. GPUI uses a separate library by default. An empty file named `use-drumroom-library` in the GPUI profile selects Standard's song catalog, audio caches and storage policy while leaving device settings and plug-in state separate. Close the other app before editing a shared library.
+
+Open **Storage** in Standard or the GPUI installer’s **Classic** interface to view individual session sizes and choose how new imports are saved.
+
+- **Original** is the default. Independent checksummed Zstandard blocks preserve all stereo float32 samples. A block omits Minus One only when reconstructing it from bass, vocals and other gives exactly the original bits. A background reader buffers several blocks around playback and the loop start. Export, saving and tempo changes can still use full buffers.
+- **Lossless 24-bit** encodes four stems as FLAC after conversion to 24-bit PCM. **Compact** uses lossy stereo Opus at 192 kbps per stem. Both use FFmpeg, store click and cues independently, and decode into memory on open. Saving edits uses Original to avoid repeated lossy encoding.
+- **Optimize Existing Library** rewrites legacy library files in Original mode only, checking metadata and every sample before replacing each file. Keep a backup if you still need older app versions. Identical files can share disk blocks via hard links when timestamps match. Saves replace files atomically, keeping subsequent edits independent.
+- Repeat imports reuse the same source and analysis settings. Successful new imports can discard the intermediate AI stems. Keeping cached source audio is optional. Personal input files are not removed. Existing source caches are not automatically purged when changing the option.
 
 ## Build from source
 

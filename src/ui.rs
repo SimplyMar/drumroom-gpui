@@ -59,6 +59,7 @@ impl ControlName for egui::Response {
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(4);
 
 enum Event {
+    Optimized(anyhow::Result<String>),
     Outputs(anyhow::Result<Vec<OutputDevice>>),
     Progress(Progress),
     Loaded(anyhow::Result<SessionInfo>),
@@ -113,6 +114,7 @@ enum PlaybackStream {
 }
 
 pub struct Studio {
+    storage: crate::storage::Manager,
     state: Arc<Transport>,
     drums: DrumPanel,
     generation: u64,
@@ -751,7 +753,7 @@ impl Studio {
             ui.label(RichText::new("Drumroom").size(22.0).strong());
             // Paint in reading order so Tab follows the menu from left to right.
             let has_next = !self.library.data.setlist.is_empty();
-            let menu_width = if has_next { 696.0 } else { 600.0 };
+            let menu_width = if has_next { 778.0 } else { 682.0 };
             ui.add_space((ui.available_size_before_wrap().x - menu_width).max(0.0));
             ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
             if !self.library.data.setlist.is_empty() {
@@ -782,6 +784,10 @@ impl Studio {
             self.output_menu(ui);
             self.settings_menu(ui);
             self.activity_menu(ui, "Activity");
+            if ui.button("Storage").clicked() {
+                self.storage.refresh(&self.library.data.songs);
+                self.storage.open = true;
+            }
         });
     }
 
@@ -2179,6 +2185,18 @@ impl eframe::App for Studio {
         }
         self.receive(ctx);
         self.drums.tick(ctx);
+        if self.storage.open {
+            match self.storage.show(ctx, self.busy) {
+                Ok(Some(paths)) => {
+                    self.pause_for_load();
+                    self.task(ctx, move |report| {
+                        Event::Optimized(crate::storage::optimize(paths, report))
+                    });
+                }
+                Err(e) => self.error = Some(e.to_string()),
+                _ => {}
+            }
+        }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.state.stop_sound_check();
         }

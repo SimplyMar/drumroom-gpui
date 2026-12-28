@@ -152,6 +152,19 @@ pub fn root() -> PathBuf {
         })
 }
 
+/// Opt in per installation. Keep device settings and plug-in states local.
+/// Both editions must replace the same catalog path on atomic saves.
+pub fn library_root() -> PathBuf {
+    let local = root();
+    if std::env::var_os("DRUMLESS_DATA").is_none()
+        && local.join("use-drumroom-library").is_file()
+        && let Some(base) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(base).join("Drumroom");
+    }
+    local
+}
+
 fn app_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()?
@@ -268,7 +281,7 @@ fn format_audio(
     run(cmd, stage, report)
 }
 
-fn video_id(url: &str) -> Result<String> {
+pub(crate) fn video_id(url: &str) -> Result<String> {
     let url = url::Url::parse(url.trim()).context("Enter a valid YouTube video URL")?;
     ensure!(
         matches!(url.scheme(), "https" | "http"),
@@ -300,7 +313,7 @@ fn video_id(url: &str) -> Result<String> {
     Ok(id)
 }
 
-fn digest_file(path: &Path) -> Result<String> {
+pub(crate) fn digest_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).with_context(|| format!("Open {}", path.display()))?;
     let mut digest = Sha256::new();
     std::io::copy(&mut file, &mut digest)?;
@@ -313,7 +326,7 @@ fn ingest(
     work: &Path,
     report: &Reporter,
 ) -> Result<(PathBuf, String, String)> {
-    let cache = root().join("sources");
+    let cache = library_root().join("sources");
     fs::create_dir_all(&cache)?;
     let (id, mut title) = match source {
         Source::File(path) => {
@@ -348,6 +361,11 @@ fn ingest(
         return Ok((cached, title, key));
     }
 
+    let packed = cache.join(format!("{key}.{ext}.flac"));
+    if packed.is_file() {
+        status(report, "Import", "Using the losslessly archived source");
+        return Ok((packed, title, key));
+    }
     let downloaded;
     let input = match source {
         Source::File(path) => path,
@@ -434,7 +452,7 @@ pub fn process(source: &Source, settings: Settings, report: &Reporter) -> Result
             && [1, 2].contains(&settings.bars),
         "Invalid session settings"
     );
-    let base = root();
+    let base = library_root();
     fs::create_dir_all(&base)?;
     let work = tempfile::tempdir_in(&base)?;
     let (input, title, key) = ingest(source, settings, work.path(), report)?;
@@ -605,6 +623,7 @@ pub fn process(source: &Source, settings: Settings, report: &Reporter) -> Result
     ];
     let waves = tracks.each_ref().map(|audio| session::wave(audio));
     let mut session = Session {
+        stream: None,
         edited_grid: false,
         grid_correction: None,
         title,
@@ -640,9 +659,9 @@ use std::sync::Arc;
 
 pub fn render_cues(session: &Session, markers: &[Marker], report: &Reporter) -> Result<Audio> {
     status(report, "Voice Cues", "Rendering English cues with Piper");
-    let cue_cache = root().join("speech-v1");
+    let cue_cache = library_root().join("speech-v1");
     fs::create_dir_all(&cue_cache)?;
-    let work = tempfile::tempdir_in(root())?;
+    let work = tempfile::tempdir_in(library_root())?;
     let mut placements = Vec::<(String, f64, f64)>::new();
     let count_in: Vec<_> = session.beats.iter().take_while(|b| b.bar < 0).collect();
     let first_song_beat = session
