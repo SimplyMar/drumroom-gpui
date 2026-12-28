@@ -6,7 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path -Parent $PSScriptRoot
 $tools = Join-Path $root 'tools'
-$logs = Join-Path $env:LOCALAPPDATA 'Drumroom'
+$logs = Join-Path $env:LOCALAPPDATA 'Drumroom GPUI'
 New-Item -ItemType Directory -Force -Path $tools, $logs | Out-Null
 Start-Transcript -Path (Join-Path $logs 'runtime-setup.log') | Out-Null
 

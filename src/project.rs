@@ -21,6 +21,8 @@ const BLOCK_FRAMES: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    pattern: Vec<crate::sequence::Hit>,
     title: String,
     rate: u32,
     bits: u16,
@@ -44,8 +46,14 @@ pub struct SessionInfo {
     pub bpm: f64,
 }
 
-pub fn save(path: &Path, session: &Session, progress: PlaybackProgress) -> Result<SessionInfo> {
+pub fn save(
+    path: &Path,
+    session: &Session,
+    progress: PlaybackProgress,
+    pattern: &[crate::sequence::Hit],
+) -> Result<SessionInfo> {
     let metadata = serde_json::to_vec(&Metadata {
+        pattern: pattern.to_vec(),
         title: session.title.clone(),
         rate: session.rate,
         bits: session.bits,
@@ -153,6 +161,10 @@ fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> 
                 .all(|gain| (0.0..=2.0).contains(gain)),
         "Invalid session timing or mixer settings"
     );
+    ensure!(
+        crate::sequence::valid(&metadata.pattern, metadata.frames as u64),
+        "Invalid MIDI pattern"
+    );
     if let Some(grid) = &metadata.grid_correction {
         ensure!(
             valid_beats(&grid.reference, duration),
@@ -190,7 +202,14 @@ fn read_header(path: &Path) -> Result<(BufReader<File>, Metadata, SessionInfo)> 
     Ok((reader, metadata, info))
 }
 
-pub fn load(path: &Path) -> Result<(Session, PlaybackProgress, SessionInfo)> {
+pub fn load(
+    path: &Path,
+) -> Result<(
+    Session,
+    PlaybackProgress,
+    SessionInfo,
+    Vec<crate::sequence::Hit>,
+)> {
     let (mut reader, metadata, info) = read_header(path)?;
     let mut tracks = Vec::<Audio>::with_capacity(TRACKS);
     let mut bytes = [0; BLOCK_FRAMES * FRAME_BYTES];
@@ -228,6 +247,7 @@ pub fn load(path: &Path) -> Result<(Session, PlaybackProgress, SessionInfo)> {
         },
         metadata.progress,
         info,
+        metadata.pattern,
     ))
 }
 
@@ -287,11 +307,32 @@ mod tests {
 
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("Practice.iem");
-        save(&path, &session, progress).unwrap();
+        save(
+            &path,
+            &session,
+            progress,
+            &[crate::sequence::Hit {
+                at: 12,
+                note: 38,
+                velocity: 80,
+            }],
+        )
+        .unwrap();
         progress.cursor = 600;
-        save(&path, &session, progress).unwrap();
+        save(
+            &path,
+            &session,
+            progress,
+            &[crate::sequence::Hit {
+                at: 12,
+                note: 38,
+                velocity: 80,
+            }],
+        )
+        .unwrap();
 
-        let (opened, recalled, info) = load(&path).unwrap();
+        let (opened, recalled, info, pattern) = load(&path).unwrap();
+        assert_eq!(pattern[0].note, 38);
         assert_eq!(info.revision, inspect(&path).unwrap().revision);
         assert_eq!(opened.tracks, session.tracks);
         assert_eq!(opened.waves, session.waves);

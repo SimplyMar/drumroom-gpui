@@ -6,21 +6,21 @@
 #endif
 
 [Setup]
-AppId=SimplyMar.Drumroom
-AppName=Drumroom
+AppId=SimplyMar.DrumroomGPUI
+AppName=Drumroom GPUI
 AppVersion={#AppVersion}
 AppPublisher=SimplyMar
-AppPublisherURL=https://github.com/SimplyMar/drumroom
-AppSupportURL=https://github.com/SimplyMar/drumroom/issues
-AppUpdatesURL=https://github.com/SimplyMar/drumroom/releases
-DefaultDirName={localappdata}\Programs\Drumroom
-DefaultGroupName=Drumroom
+AppPublisherURL=https://github.com/SimplyMar/drumroom-gpui
+AppSupportURL=https://github.com/SimplyMar/drumroom-gpui/issues
+AppUpdatesURL=https://github.com/SimplyMar/drumroom-gpui/releases
+DefaultDirName={localappdata}\Programs\Drumroom GPUI
+DefaultGroupName=Drumroom GPUI
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 DisableProgramGroupPage=yes
-OutputBaseFilename=Drumroom-Setup-{#AppVersion}-win-x64
+OutputBaseFilename=Drumroom-GPUI-Setup-{#AppVersion}-win-x64
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -35,7 +35,7 @@ Name: "full"; Description: "Full setup with local AI"
 Name: "playback"; Description: "Offline kit and saved sessions"
 
 [Components]
-Name: "studio"; Description: "Drumroom"; Types: full playback; Flags: fixed
+Name: "studio"; Description: "Drumroom GPUI"; Types: full playback; Flags: fixed
 Name: "runtime"; Description: "Download the local AI and media tools (internet required, several GB)"; Types: full
 
 [Files]
@@ -49,13 +49,14 @@ Source: "install-runtime.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "{#BuildDir}\madmom-0.16.1-cp312-cp312-win_amd64.whl"; DestDir: "{app}\installer"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Drumroom"; Filename: "{app}\Drumroom.exe"
+Name: "{group}\Drumroom Classic (egui)"; Filename: "{app}\Drumroom.exe"; Parameters: "--classic"
+Name: "{group}\Drumroom GPUI"; Filename: "{app}\Drumroom.exe"
 Name: "{group}\Set up or repair local AI"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install-runtime.ps1"" -Interactive"; WorkingDir: "{app}"
-Name: "{autodesktop}\Drumroom"; Filename: "{app}\Drumroom.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Drumroom GPUI"; Filename: "{app}\Drumroom.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "https://support.stevenslatedrums.com/hc/en-us/articles/360043323793-How-to-install-SSD5-5-Free-on-Windows-using-the-Slate-Audio-Center"; Description: "Open optional SSD 5.5 Free installation guide (Slate account required)"; Flags: shellexec unchecked nowait postinstall skipifsilent
-Filename: "{app}\Drumroom.exe"; Description: "Launch Drumroom"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Drumroom.exe"; Description: "Launch Drumroom GPUI"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\tools"
@@ -97,7 +98,7 @@ begin
       Exit;
     end;
     if MsgBox('Local AI setup did not finish. Retry now, or use "Set up or repair local AI" from Start later.' +
-      ' Log: ' + ExpandConstant('{localappdata}\Drumroom\runtime-setup.log'),
+      ' Log: ' + ExpandConstant('{localappdata}\Drumroom GPUI\runtime-setup.log'),
       mbError, MB_RETRYCANCEL) <> IDRETRY then
       Exit;
   end;

@@ -150,7 +150,12 @@ fn render_device(
     let output = client.get_audiorenderclient()?;
     let mut samples = vec![0i16; frames as usize * 2];
 
-    let mut render = output_renderer(2, rate, transport, bus);
+    let priority = crate::pro::Priority::audio();
+    if bus == OutputBus::Main {
+        transport.stats.mmcss.store(priority.active(), Relaxed);
+    }
+    let mut render = output_renderer(2, rate, transport.clone(), bus);
+    let mut late_start = transport.stats.late.load(Relaxed);
     output.write_to_device(bytemuck::cast_slice(&samples), None)?;
     client.start_stream()?;
     // A successful Start alone does not prove the driver delivers callbacks.
@@ -174,6 +179,18 @@ fn render_device(
                 break;
             }
             render(&mut samples);
+            if bus == OutputBus::Main
+                && requested.frames == 0
+                && frames < 256
+                && callbacks.is_multiple_of(300)
+            {
+                let late = transport.stats.late.load(Relaxed);
+                anyhow::ensure!(
+                    late.saturating_sub(late_start) < 12,
+                    "Repeated late callbacks, increasing audio buffer"
+                );
+                late_start = late;
+            }
             output.write_to_device(bytemuck::cast_slice(&samples), None)?;
         }
         Ok(())

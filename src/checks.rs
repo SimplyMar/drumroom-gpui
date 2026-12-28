@@ -95,11 +95,7 @@ fn local_ezdrummer() {
 fn exercise_plugin(name: &str) {
     let root = tempfile::tempdir().unwrap();
     if name == "SSDSampler5" {
-        std::fs::copy(
-            pipeline::root().join("ssd-kit.vststate"),
-            root.path().join("ssd-kit.vststate"),
-        )
-        .unwrap();
+        std::fs::copy(ssd_fixture(), root.path().join("ssd-kit.vststate")).unwrap();
     }
     let path = instrument::find_plugin(name).unwrap();
     let live = LiveDrums::new();
@@ -248,11 +244,7 @@ fn local_articulations() {
     for name in ["SSDSampler5", "EZdrummer 3"] {
         let root = tempfile::tempdir().unwrap();
         if name == "SSDSampler5" {
-            std::fs::copy(
-                pipeline::root().join("ssd-kit.vststate"),
-                root.path().join("ssd-kit.vststate"),
-            )
-            .unwrap();
+            std::fs::copy(ssd_fixture(), root.path().join("ssd-kit.vststate")).unwrap();
         }
         let live = LiveDrums::new();
         live.main_rate.store(48000, Relaxed);
@@ -372,4 +364,73 @@ fn legacy_pad_migration_preserves_custom_notes() {
     assert_eq!(load(&map), Some(map));
     map[63] = 130;
     assert!(load(&map).is_none());
+}
+
+#[test]
+fn pattern_hits_land_inside_callback_and_repeat_at_loop() {
+    use crate::sequence::Hit;
+    let t = Arc::new(Transport::new());
+    t.install(Arc::new(demo::session()));
+    t.sequence.store(Some(Arc::new(vec![Hit {
+        at: 128,
+        note: 36,
+        velocity: 100,
+    }])));
+    t.mute_mask.store(127, Relaxed);
+    t.looping.store(true, Relaxed);
+    t.loop_b.store(512, Relaxed);
+    t.playing.store(true, Relaxed);
+    let mut render = output_renderer::<f32>(2, 48000, t.clone(), OutputBus::Main);
+    let mut data = [0f32; 2048];
+    render(&mut data);
+    assert!(data[..256].iter().all(|&v| v == 0.));
+    assert!(data[256..280].iter().any(|v| v.abs() > 0.01));
+    assert_eq!(t.live.input_hits.load(Relaxed), 2);
+    t.seek_to(130);
+    render(&mut data[..128]);
+    assert_eq!(t.live.input_hits.load(Relaxed), 2);
+}
+
+#[test]
+fn reject_invalid_pattern_and_outside_session() {
+    use crate::sequence::{Hit, valid};
+    let h = Hit {
+        at: 1,
+        note: 36,
+        velocity: 100,
+    };
+    assert!(!valid(&[h], 1));
+    assert!(!valid(&[Hit { note: 128, ..h }], 2));
+    assert!(!valid(&[h, Hit { at: 0, ..h }], 2));
+    assert!(!valid(&[Hit { velocity: 0, ..h }], 2));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opens Realtek ASIO with silence, requires driver"]
+fn local_asio() {
+    let t = Arc::new(Transport::new());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (stream, n) =
+        crate::pro::Asio::open("Realtek ASIO".into(), Default::default(), t.clone(), tx).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let stats = &t.stats;
+    println!(
+        "Realtek ASIO {n} frames, {} callbacks, {} late, {} overruns",
+        stats.callbacks.load(Relaxed),
+        stats.late.load(Relaxed),
+        stats.overload.load(Relaxed)
+    );
+    assert!(stats.callbacks.load(Relaxed) > 100);
+    assert!(rx.try_recv().is_err());
+    drop(stream);
+}
+
+fn ssd_fixture() -> std::path::PathBuf {
+    let path = pipeline::root().join("ssd-kit.vststate");
+    if path.exists() {
+        return path;
+    }
+    std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+        .join("Drumroom/ssd-kit.vststate")
 }

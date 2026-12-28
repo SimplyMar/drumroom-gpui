@@ -1,6 +1,6 @@
+use crate::ui::Wake;
 use crate::{audio::PlaybackProgress, project::SessionInfo};
 use anyhow::Result;
-use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -93,7 +93,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: PathBuf, ctx: Context) -> Self {
+    pub fn open(path: PathBuf, ctx: impl Wake) -> Self {
         let (sender, receiver) = mpsc::channel();
         let (error_tx, errors) = mpsc::channel();
         let data = match fs::read(&path)

@@ -148,7 +148,7 @@ pub fn root() -> PathBuf {
             std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Drumroom")
+                .join("Drumroom GPUI")
         })
 }
 
@@ -217,7 +217,7 @@ fn worker(subcommand: &str) -> Result<Command> {
     };
     ensure!(
         python.is_file(),
-        "Local AI worker missing. Open Drumroom > Set up or repair local AI from the Start menu."
+        "Local AI worker missing. Open Drumroom GPUI > Set up or repair local AI from the Start menu."
     );
     let mut cmd = command(python);
     cmd.arg("-u")

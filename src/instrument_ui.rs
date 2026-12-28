@@ -21,15 +21,15 @@ struct NoteTest {
 
 pub struct DrumPanel {
     live: Arc<LiveDrums>,
-    kit: Option<DrumKit>,
-    plugins: Vec<PathBuf>,
+    pub(crate) kit: Option<DrumKit>,
+    pub(crate) plugins: Vec<PathBuf>,
     restore: Option<PathBuf>,
     mapping_open: bool,
     source: u8,
     learn: Option<u32>,
-    port: Option<(String, MidiInputConnection<()>)>,
-    ports: Vec<MidiPort>,
-    message: String,
+    pub(crate) port: Option<(String, MidiInputConnection<()>)>,
+    pub(crate) ports: Vec<MidiPort>,
+    pub(crate) message: String,
     test: Option<NoteTest>,
 }
 
@@ -64,6 +64,10 @@ impl DrumPanel {
             message: String::new(),
             test: None,
         };
+        if std::env::args().any(|a| a == "--bench") {
+            panel.restore = None;
+            return panel;
+        }
         panel.scan_ports();
         let preferred = std::fs::read_to_string(pipeline::root().join("midi-input.txt")).ok();
         let candidate = panel
@@ -82,14 +86,14 @@ impl DrumPanel {
         panel
     }
 
-    fn scan_ports(&mut self) {
+    pub(crate) fn scan_ports(&mut self) {
         match instrument::midi_ports() {
             Ok(ports) => self.ports = ports,
             Err(error) => self.message = format!("MIDI input: {error:#}"),
         }
     }
 
-    fn select_port(&mut self, index: usize) {
+    pub(crate) fn select_port(&mut self, index: usize) {
         let port = &self.ports[index];
         if self
             .port
@@ -327,7 +331,7 @@ impl DrumPanel {
             }
         });
     }
-    pub fn tick(&mut self, ctx: &egui::Context) {
+    pub fn service(&mut self) -> bool {
         if self.live.main_rate.load(Relaxed) > 0
             && let Some(path) = self.restore.take()
         {
@@ -337,14 +341,20 @@ impl DrumPanel {
                 self.switch(Some(path), false);
             }
         }
-        self.mapping_window(ctx);
         if let Some(kit) = &mut self.kit {
             match kit.service_editor() {
-                Ok(true) => ctx.request_repaint_after(Duration::from_millis(35)),
+                Ok(true) => return true,
                 Err(error) => self.message = format!("Plug-in editor: {error:#}"),
                 Ok(false) => {}
             }
         }
+        false
+    }
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.service() {
+            ctx.request_repaint_after(Duration::from_millis(35));
+        }
+        self.mapping_window(ctx);
         let now = Instant::now();
         if let Some(test) = &mut self.test {
             if test.release.is_some_and(|off| now >= off) {
@@ -385,8 +395,8 @@ impl DrumPanel {
     }
 }
 
-const SLATE_GUIDE: &str = "https://support.stevenslatedrums.com/hc/en-us/articles/360043323793-How-to-install-SSD5-5-Free-on-Windows-using-the-Slate-Audio-Center";
-fn plugin_name(path: &Path) -> String {
+pub(crate) const SLATE_GUIDE: &str = "https://support.stevenslatedrums.com/hc/en-us/articles/360043323793-How-to-install-SSD5-5-Free-on-Windows-using-the-Slate-Audio-Center";
+pub(crate) fn plugin_name(path: &Path) -> String {
     match path.file_stem().and_then(|s| s.to_str()).unwrap_or("VST3") {
         "SSDSampler5" => "Steven Slate Drums 5".into(),
         name => name.to_owned(),
@@ -403,7 +413,7 @@ pub(crate) fn write_settings(name: &str, value: &impl serde::Serialize) -> anyho
 }
 
 impl DrumPanel {
-    fn switch(&mut self, path: Option<PathBuf>, editor: bool) {
+    pub(crate) fn switch(&mut self, path: Option<PathBuf>, editor: bool) {
         self.restore = None;
         if self.kit.as_ref().map(|k| &k.path) == path.as_ref() && self.kit.is_some() {
             return;

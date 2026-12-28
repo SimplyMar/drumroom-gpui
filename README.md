@@ -1,14 +1,27 @@
-# Drumroom
+# Drumroom GPUI
 
 Drumroom is a Windows practice studio for drummers. Prepare a drumless backing track in the background, then rehearse with a reference drum stem, a metronome, and an independent mix for two Windows audio outputs.
 
+This is an independent Windows edition based on [Drumroom 0.4.1](https://github.com/SimplyMar/drumroom/tree/5812ead6709f531bbc84b6db9777379d6aae4438). The default interface uses [GPUI](https://github.com/zed-industries/gpui). The installer includes **Drumroom Classic (egui)** for the previous interface, accessible with `--classic`. This edition has its own installer ID, Start menu folder and settings. Opening a previous .iem file works across editions. Use **Save as** to keep an independent copy.
+
 ## Install on Windows x64
 
-[Download Drumroom Setup](https://github.com/SimplyMar/drumroom/releases/download/drumroom-v0.4.1/Drumroom-Setup-0.4.1-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom → Set up or repair local AI** from Start.
+[Download Drumroom GPUI Setup](https://github.com/SimplyMar/drumroom-gpui/releases/download/v0.5.0/Drumroom-GPUI-Setup-0.5.0-win-x64.exe). Run the single installer under your Windows account. Full setup downloads several GB of AI models, Python packages and media tools. Keep the setup window open until it finishes. An NVIDIA GPU speeds up analysis. Without CUDA the worker uses the CPU. To resume interrupted downloads, run **Drumroom GPUI → Set up or repair local AI** from Start.
 
 Choose **Offline kit and saved sessions** to play immediately without downloading the AI runtime. Open **Drums** and try Kick, Snare and Hi-hat, or choose a MIDI input. The built-in electronic kit supports 22 General MIDI percussion notes, velocity and open hi-hat choking. SSD samples are separate.
 
-**Output → Low latency** requests WASAPI exclusive stereo at 48 kHz by default. Choose 44.1, 48 or 96 kHz and an automatic or manual main buffer (64, 128, 192, 256, 512 or 1024 frames). Windows controls the format in shared mode. Drumroom checks callbacks before accepting a buffer and falls back to shared audio if exclusive access fails. The displayed milliseconds describe one buffer. USB MIDI, drivers and converters add latency. Use wired headphones. Disable exclusive access to share audio with other apps or start with `--shared`.
+**Output → WASAPI** requests WASAPI exclusive stereo at 48 kHz by default. Choose 44.1, 48 or 96 kHz and an automatic or manual main buffer (64, 128, 192, 256, 512 or 1024 frames). Windows controls the format in shared mode. Drumroom checks callbacks before accepting a buffer and falls back to shared audio if exclusive access fails. The displayed milliseconds describe one buffer. USB MIDI, drivers and converters add latency. Use wired headphones. Disable exclusive access to share audio with other apps or start with `--shared`.
+
+Select a native ASIO driver in **Output** to use its first stereo output pair. The buffer selector is a request. Check the bottom bar for the negotiated size. Auto uses the preferred ASIO size or probes the minimum WASAPI period and backs off on repeated late callbacks. MMCSS Pro Audio runs on exclusive WASAPI threads. The diagnostics show last callback processing time, late arrivals, deadline overruns and ASIO driver overload/resync signals. These are warning counters, not a measurement of physical pad-to-ear latency. Start with `--shared` to override a saved ASIO choice.
+
+## GPUI controls
+
+- Drag a single audio file or .iem session into the window. Select **Settings** for links, import options and activity. After processing, click a title in Songs.
+- Drag the library divider or mixer border to resize. Drag a fader vertically. M and S control mute and solo. Buttons 1 and 2 send to the main and secondary outputs.
+- Scroll over a waveform to zoom, drag to scrub, click a section name to jump or drag its mint marker at the top of the timeline to move it. A and B set loop boundaries. **Edit grid** adjusts timing anchors and voice cues.
+- In **Drums**, search installed VST3 instruments, play pads or use Learn to remap a MIDI input. The flash follows the latest note. Third-party sound libraries are separate.
+- In **Piano roll**, click a cell to toggle a drum event. Right-click to apply the chosen velocity. Each page spans 16 sixteenth notes. Patterns play through the live instrument and are saved with the .iem session. Separate JSON patterns are tied to the original timeline in sample frames. Live instrument audio is not printed into the REAPER stem export.
+- From the Start menu use Classic for the exact original workflows. The two interfaces share this edition's project format and library. Run one interface at a time.
 
 ## Build from source
 
@@ -21,18 +34,18 @@ cargo build --release --locked
 
 **Pocket Study** is a built-in practice loop. It works offline and uses audio synthesized by Drumroom. Press **Space** to start or pause. Use **M** and **S** on the selected track. The **Drum Reference** track starts muted.
 
-- **Project → Open saved session** opens a Drumless IEM Studio `.iem` session.
-- **Add song** takes a local WAV, FLAC, MP3, or a YouTube / YouTube Music link you are authorized to process. The processed session appears in **Songs**. Select **Open** when you want to switch.
-- **Fixed BPM** uses the median interval between detected beats and starts from the first song downbeat. **Follow song** uses the detected beat grid. Use **Edit beat grid** to correct the timing.
+- **Open session** opens a Drumless IEM Studio `.iem` session.
+- **+ Audio** takes a local WAV, FLAC, MP3, or a YouTube / YouTube Music link you are authorized to process. The processed session appears in **Songs**. Select its title when you want to switch.
+- **Fixed BPM** uses the median interval between detected beats and starts from the first song downbeat. **Follow song** uses the detected beat grid. Use **Edit grid** to correct the timing.
 - **Output** selects the main device and an optional second stereo device. When both compatible Realtek names appear, **Use Realtek speakers + headphones** opens the other device alongside the main one.
-- Select a mixer track and open its **routing** control to send that track to either or both devices. Both sends start on. Project saves keep the routing and metronome mode.
+- Use the **1** and **2** controls on a mixer track to send that track to either or both devices. Both sends start on. Project saves keep the routing and metronome mode.
 
 ## Play a drum kit
 
 1. Open **Drums → Sound engine**. The built-in kit works immediately. Drumroom scans the Windows VST3 folders and their subfolders at launch. Use **Rescan** after installing an instrument, **Browse file** for a standalone .vst3 file or **Bundle** for a .vst3 directory.
 2. Choose a trusted installed x64 VST3 instrument such as **EZdrummer 3** or **Steven Slate Drums 5**. The plug-in opens its editor. Choose your kit and wait for samples to finish loading. For SSD, open **Create** and double-click a kit. If the library is empty, set **Settings → Base Dir** to SSD5Library. [Slate setup guide](https://support.stevenslatedrums.com/hc/en-us/articles/360043323793-How-to-install-SSD5-5-Free-on-Windows-using-the-Slate-Audio-Center).
 3. Click **Save kit** to save immediately. Drumroom also saves when changing instruments or exiting normally. Each module path has its own state. At startup Drumroom restores the last selected instrument once audio is available. After an unclean shutdown, select the instrument manually.
-4. Connect the drum module via USB, choose **Drums → Refresh MIDI** and select the input. Try **Kick**, **Snare** or **Hi-hat** to check the instrument independently of the hardware. The live kit slider ranges from mute at −60 dB to +30 dB and starts near −6 dB.
+4. Connect the drum module via USB, choose **Drums → Refresh MIDI** and select the input. Try **Kick**, **Snare** or **Hi-hat** to check the instrument independently of the hardware. The live kit gain ranges from mute at −60 dB to +30 dB and starts near −6 dB.
 5. In **Drums → Pad mapping · MIDI Learn**, choose the **DDRUM / TDX-18** starting layout or **Reset all** for direct input. Press **Learn**, hit a pad, then choose its destination or enter any note from 0 to 127. Repeat for each articulation. Changes are saved automatically across instruments. Use Learn to match the notes your module actually sends.
 
 ### Dual-zone snare and cymbal choke
@@ -47,7 +60,7 @@ The host runs one instrument at a time in the Drumroom process and mixes its act
 
 The preview can reuse the local Drumless IEM Studio runtime on Windows. For a fresh developer setup, see [the upstream setup instructions](https://github.com/SimplyMar/drumless-iem-studio#build-from-source). The runtime uses FFmpeg and yt-dlp for source ingestion and local models for stem separation and analysis. Its Python/model files and your sessions are stored locally.
 
-Drumroom starts a separate library at `%LOCALAPPDATA%\Drumroom`. The existing Drumless IEM Studio app is the upstream project. Older documentation and packaging scripts in this history describe its releases.
+Drumroom GPUI starts a separate library at `%LOCALAPPDATA%\Drumroom GPUI`. The existing Drumless IEM Studio app is the upstream project. Older documentation and packaging scripts in this history describe its releases.
 
 ## Preview scope
 
@@ -56,5 +69,6 @@ This build covers practice playback, song processing, fixed and song-following c
 Drum MIDI and audio recording, take and clip editing, and REAPER project import are planned work.
 
 ~~~powershell
-cargo test --locked
+cargo test --release --locked
+.\benchmark.ps1
 ~~~

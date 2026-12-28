@@ -45,6 +45,8 @@ pub struct PlaybackProgress {
 }
 
 pub struct Transport {
+    pub sequence: ArcSwapOption<Vec<crate::sequence::Hit>>,
+    pub stats: crate::pro::Stats,
     pub session: ArcSwapOption<Session>,
     pub practice_audio: ArcSwapOption<PracticeAudio>,
     pub live: Arc<LiveDrums>,
@@ -73,6 +75,8 @@ pub struct Transport {
 impl Transport {
     pub fn new() -> Self {
         Self {
+            sequence: ArcSwapOption::empty(),
+            stats: Default::default(),
             session: ArcSwapOption::empty(),
             practice_audio: ArcSwapOption::empty(),
             live: Arc::new(LiveDrums::new()),
@@ -100,6 +104,7 @@ impl Transport {
     }
 
     pub fn install(&self, session: Arc<Session>) {
+        self.sequence.store(None);
         self.stop_sound_check();
         self.playing.store(false, Relaxed);
         self.looping.store(false, Relaxed);
@@ -292,7 +297,23 @@ pub(crate) fn output_renderer<T: SizedSample + FromSample<f32>>(
     let mut second_fade = 0.0_f32;
     let mut position = transport.cursor.load(Relaxed) as f64;
     let main = bus == OutputBus::Main;
+    let mut last = None;
+    let mut releases = 0u128;
     move |data: &mut [T]| {
+        let started = std::time::Instant::now();
+        if main {
+            let n = data.len() / channels;
+            let stats = &transport.stats;
+            stats.frames.store(n as u32, Relaxed);
+            stats.callbacks.fetch_add(1, Relaxed);
+            if let Some(prev) = last
+                && started.duration_since(prev).as_secs_f64()
+                    > n as f64 / output_rate * 1.75 + 0.0005
+            {
+                stats.late.fetch_add(1, Relaxed);
+            }
+            last = Some(started);
+        }
         let session = transport.session.load();
         let seek = if main {
             &transport.seek
@@ -354,10 +375,52 @@ pub(crate) fn output_renderer<T: SizedSample + FromSample<f32>>(
                 != 0;
             let input_ratio = f64::from(transport.live.main_rate.load(Relaxed)) / output_rate;
             let second_gain = f32::from_bits(transport.second_gain.load(Relaxed));
+            let notes = transport.sequence.load();
             for chunk in data.chunks_mut(channels * BLOCK) {
                 let drum = &mut live_block[..chunk.len() / channels];
                 if main {
-                    transport.live.render(drum, rate, stems_solo);
+                    // Drum one-shots release on the next block. Split at note
+                    // boundaries so a hit is never moved to the start of a buffer.
+                    while releases != 0 {
+                        let note = releases.trailing_zeros() as u8;
+                        transport.live.push_midi(&[0x89, note, 0]);
+                        releases &= releases - 1;
+                    }
+                    let mut offset = 0;
+                    if let Some(notes) = notes.as_ref()
+                        && playing.is_some()
+                        && !notes.is_empty()
+                    {
+                        let mut at = position;
+                        let mut next = if request != NO_SEEK && position == request as f64 {
+                            notes.partition_point(|n| (n.at as f64) < at)
+                        } else {
+                            notes.partition_point(|n| (n.at as f64) <= at - step)
+                        };
+                        for sample in 0..drum.len() {
+                            if looping && at >= b {
+                                at = a + (at - b) % (b - a);
+                                next = notes.partition_point(|n| (n.at as f64) < a);
+                            }
+                            while let Some(n) = notes.get(next)
+                                && n.at as f64 <= at
+                            {
+                                if offset < sample {
+                                    transport.live.render(
+                                        &mut drum[offset..sample],
+                                        rate,
+                                        stems_solo,
+                                    );
+                                    offset = sample;
+                                }
+                                transport.live.push_midi(&[0x99, n.note, n.velocity]);
+                                releases |= 1u128 << n.note;
+                                next += 1;
+                            }
+                            at += step;
+                        }
+                    }
+                    transport.live.render(&mut drum[offset..], rate, stems_solo);
                 } else if input_ratio > 0.0 && transport.live.route[1].load(Relaxed) {
                     let needed = (drum.len() as f64 * input_ratio).ceil() as usize;
                     let available = transport.live.second_frames_available();
@@ -449,6 +512,11 @@ pub(crate) fn output_renderer<T: SizedSample + FromSample<f32>>(
             let peak = outputs[0].max(outputs[1]).max(previous * 0.91);
             transport.second_peak.store(peak.to_bits(), Relaxed);
             return;
+        }
+        let elapsed = started.elapsed().as_micros() as u64;
+        transport.stats.process_us.store(elapsed, Relaxed);
+        if elapsed * rate as u64 > 1_000_000 * (data.len() / channels) as u64 {
+            transport.stats.overload.fetch_add(1, Relaxed);
         }
         for (target, value) in transport
             .peaks

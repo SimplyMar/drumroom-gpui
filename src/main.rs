@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
+mod bench;
 mod demo;
 mod export;
 mod grid;
@@ -9,7 +10,9 @@ mod instrument_ui;
 mod kit;
 mod library;
 mod pipeline;
+mod pro;
 mod project;
+mod sequence;
 mod session;
 mod sound_check;
 mod tempo;
@@ -62,12 +65,17 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let demo = arguments.first().is_some_and(|arg| arg == "--demo");
+    let demo = arguments
+        .iter()
+        .any(|arg| arg == "--demo" || arg == "--bench");
     let low_latency = !arguments.iter().any(|arg| arg == "--shared")
         && (arguments.iter().any(|arg| arg == "--low-latency")
             || !pipeline::root().join("shared-output").exists());
+    if !arguments.iter().any(|a| a == "--classic") {
+        return ui::native::run(open, demo, low_latency);
+    }
     eframe::run_native(
-        "Drumroom",
+        "Drumroom GPUI · Classic",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1250.0, 760.0])
@@ -75,7 +83,14 @@ fn main() -> Result<()> {
             renderer: eframe::Renderer::Glow,
             ..Default::default()
         },
-        Box::new(move |context| Ok(Box::new(ui::Studio::new(context, open, demo, low_latency)))),
+        Box::new(move |context| {
+            Ok(Box::new(ui::Studio::new(
+                context.egui_ctx.clone(),
+                open,
+                demo,
+                low_latency,
+            )))
+        }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
 }

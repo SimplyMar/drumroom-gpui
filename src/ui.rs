@@ -62,7 +62,14 @@ enum Event {
     Outputs(anyhow::Result<Vec<OutputDevice>>),
     Progress(Progress),
     Loaded(anyhow::Result<SessionInfo>),
-    Opened(anyhow::Result<(Box<Session>, PlaybackProgress, SessionInfo)>),
+    Opened(
+        anyhow::Result<(
+            Box<Session>,
+            PlaybackProgress,
+            SessionInfo,
+            Vec<crate::sequence::Hit>,
+        )>,
+    ),
     Saved(anyhow::Result<SessionInfo>),
     Setlist(Vec<anyhow::Result<SessionInfo>>),
     Grid(anyhow::Result<Arc<Session>>),
@@ -76,7 +83,25 @@ struct Edit {
     marker: Marker,
 }
 
+mod controller;
+pub mod native;
+pub trait Wake: Clone + Send + Sync + 'static {
+    fn request_repaint(&self);
+}
+impl Wake for egui::Context {
+    fn request_repaint(&self) {
+        egui::Context::request_repaint(self)
+    }
+}
+impl Wake for Arc<std::sync::atomic::AtomicBool> {
+    fn request_repaint(&self) {
+        self.store(true, Relaxed);
+    }
+}
 enum PlaybackStream {
+    Asio {
+        _stream: crate::pro::Asio,
+    },
     Shared {
         _stream: cpal::Stream,
     },
@@ -90,6 +115,8 @@ enum PlaybackStream {
 pub struct Studio {
     state: Arc<Transport>,
     drums: DrumPanel,
+    generation: u64,
+    bench: Option<crate::bench::Run>,
     stream: Option<PlaybackStream>,
     low_latency: bool,
     #[cfg(windows)]
@@ -134,12 +161,7 @@ pub struct Studio {
 }
 
 impl Studio {
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        open: Option<Source>,
-        demo: bool,
-        low_latency: bool,
-    ) -> Self {
+    pub fn new(ctx: egui::Context, open: Option<Source>, demo: bool, low_latency: bool) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = Some(INK);
         visuals.panel_fill = CHASSIS;
@@ -165,9 +187,9 @@ impl Studio {
                 family.insert(0, "Segoe UI".into());
             }
         }
-        cc.egui_ctx.set_fonts(fonts);
-        cc.egui_ctx.set_visuals(visuals);
-        cc.egui_ctx.style_mut(|style| {
+        ctx.set_fonts(fonts);
+        ctx.set_visuals(visuals);
+        ctx.style_mut(|style| {
             style.spacing.item_spacing = vec2(8.0, 8.0);
             style.spacing.button_padding = vec2(10.0, 5.0);
             style.spacing.interact_size.y = 27.0;
@@ -178,247 +200,7 @@ impl Studio {
                 .text_styles
                 .insert(egui::TextStyle::Button, FontId::proportional(14.0));
         });
-        let state = Arc::new(Transport::new());
-        let (_, audio_events) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
-        let settings = std::fs::read(pipeline::root().join("settings.json"))
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        let mut app = Self {
-            drums: DrumPanel::new(state.live.clone()),
-            state,
-            stream: None,
-            low_latency,
-            #[cfg(windows)]
-            format: crate::wasapi_output::Format::load(),
-            second_output: None,
-            second_events: mpsc::channel().1,
-            device: "No output connected".into(),
-            channels: 0,
-            audio_error: None,
-            audio_events,
-            outputs: None,
-            output_scan_pending: false,
-            output_menu_open: false,
-            tx,
-            rx,
-            settings,
-            project: None,
-            library: library::Store::open(
-                pipeline::root().join("session-library.json"),
-                cc.egui_ctx.clone(),
-            ),
-            next_autosave: Instant::now() + AUTOSAVE_INTERVAL,
-            library_error: None,
-            show_setlist: false,
-            show_songs: false,
-            grid_edit: None,
-            grid_selected: None,
-            url: String::new(),
-            link_error: None,
-            focus_home: open.is_none() && !demo,
-            source: None,
-            busy: false,
-            progress: None,
-            log: Vec::new(),
-            error: None,
-            notice: String::new(),
-            export_path: None,
-            track: 0,
-            selected: None,
-            edit: None,
-            drag: None,
-            zoom: 1.0,
-            offset: 0.0,
-            last_view_time: 0.0,
-        };
-        let preferred: Option<String> = std::fs::read(pipeline::root().join("output-device.json"))
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .flatten();
-        if let Err(error) = audio::requested_output(preferred.as_deref())
-            .or_else(|_| audio::requested_output(None))
-            .and_then(|output| app.switch_output(&cc.egui_ctx, output))
-        {
-            app.audio_error = Some(format!("{error:#}"));
-        }
-        app.scan_outputs(&cc.egui_ctx);
-        if let Some(source) = open {
-            app.load(&cc.egui_ctx, source);
-        } else if demo {
-            app.open_demo();
-        }
-        app
-    }
-
-    fn switch_output(&mut self, ctx: &egui::Context, output: OutputDevice) -> anyhow::Result<()> {
-        self.reopen_output(ctx, output, 0)
-    }
-
-    fn reopen_output(
-        &mut self,
-        ctx: &egui::Context,
-        output: OutputDevice,
-        failed_frames: u32,
-    ) -> anyhow::Result<()> {
-        self.state.stop_sound_check();
-        if self.low_latency
-            && self
-                .second_output
-                .as_ref()
-                .is_some_and(|(name, _)| *name == output.name)
-        {
-            self.disconnect_second_output();
-        }
-        #[cfg(windows)]
-        if matches!(self.stream, Some(PlaybackStream::Exclusive { .. }))
-            && self.device == output.name
-        {
-            return Ok(());
-        }
-        let (tx, events) = mpsc::channel();
-        let ctx = ctx.clone();
-        let report_error = move |error: String| {
-            let _ = tx.send(error);
-            ctx.request_repaint();
-        };
-        let playing = self.state.playing.swap(false, Relaxed);
-        let opened = (|| -> anyhow::Result<(PlaybackStream, u16, u32)> {
-            #[cfg(windows)]
-            if self.low_latency {
-                match crate::wasapi_output::ExclusiveOutput::open(
-                    output.name.clone(),
-                    self.state.clone(),
-                    OutputBus::Main,
-                    self.format,
-                    failed_frames,
-                    report_error.clone(),
-                ) {
-                    Ok((stream, frames)) => {
-                        self.notice = format!("WASAPI exclusive ({frames} frames)");
-                        return Ok((
-                            PlaybackStream::Exclusive {
-                                _stream: stream,
-                                frames,
-                            },
-                            2,
-                            self.format.rate,
-                        ));
-                    }
-                    Err(error) => {
-                        self.notice =
-                            format!("Exclusive audio unavailable: {error}. Using shared audio.")
-                    }
-                }
-            }
-            let (stream, channels, rate) =
-                output.open(self.state.clone(), OutputBus::Main, move |error| {
-                    report_error(error.to_string())
-                })?;
-            stream.play()?;
-            Ok((PlaybackStream::Shared { _stream: stream }, channels, rate))
-        })();
-        let (stream, channels, rate) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.state.playing.store(playing, Relaxed);
-                return Err(error);
-            }
-        };
-        if let Err(error) = self.drums.set_rate(rate) {
-            self.state.playing.store(playing, Relaxed);
-            return Err(error);
-        }
-        self.state.live.main_rate.store(rate, Relaxed);
-        // Join the old callback before restoring the playhead on the new stream.
-        drop(self.stream.replace(stream));
-        self.state.seek_to(self.state.cursor.load(Relaxed));
-        if self
-            .second_output
-            .as_ref()
-            .is_some_and(|(name, _)| *name == output.name)
-        {
-            self.disconnect_second_output();
-        }
-        self.device = output.name;
-        self.channels = channels;
-        self.audio_error = None;
-        self.audio_events = events;
-        self.state.playing.store(playing, Relaxed);
-        Ok(())
-    }
-
-    fn switch_second_output(
-        &mut self,
-        ctx: &egui::Context,
-        output: OutputDevice,
-    ) -> anyhow::Result<()> {
-        let (tx, events) = mpsc::channel();
-        let ctx = ctx.clone();
-        let report_error = move |error: String| {
-            let _ = tx.send(error);
-            ctx.request_repaint();
-        };
-        let (stream, notice) = (|| -> anyhow::Result<_> {
-            let mut notice = String::new();
-            #[cfg(windows)]
-            if self.low_latency {
-                match crate::wasapi_output::ExclusiveOutput::open(
-                    output.name.clone(),
-                    self.state.clone(),
-                    OutputBus::Second,
-                    self.format,
-                    0,
-                    report_error.clone(),
-                ) {
-                    Ok((stream, frames)) => {
-                        return Ok((
-                            PlaybackStream::Exclusive {
-                                _stream: stream,
-                                frames,
-                            },
-                            notice,
-                        ));
-                    }
-                    Err(error) => {
-                        notice = format!("Second output is using shared audio: {error}");
-                    }
-                }
-            }
-            let (stream, _, _) =
-                output.open(self.state.clone(), OutputBus::Second, move |error| {
-                    report_error(error.to_string())
-                })?;
-            stream.play()?;
-            Ok((PlaybackStream::Shared { _stream: stream }, notice))
-        })()?;
-        self.second_output = Some((output.name, stream));
-        self.state.live.clear_second();
-        self.state.live.second_active.store(true, Relaxed);
-        self.second_events = events;
-        self.state.set_split(false);
-        self.notice = notice;
-        Ok(())
-    }
-
-    fn disconnect_second_output(&mut self) {
-        self.state.live.second_active.store(false, Relaxed);
-        self.second_output = None;
-        self.state.second_peak.store(0, Relaxed);
-        self.state.live.clear_second();
-    }
-
-    fn scan_outputs(&mut self, ctx: &egui::Context) {
-        if self.output_scan_pending {
-            return;
-        }
-        self.output_scan_pending = true;
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        thread::spawn(move || {
-            let _ = tx.send(Event::Outputs(audio::output_devices()));
-            ctx.request_repaint();
-        });
+        Self::controller(ctx, open, demo, low_latency)
     }
 
     #[cfg(windows)]
@@ -723,114 +505,6 @@ impl Studio {
         });
     }
 
-    fn task(
-        &mut self,
-        ctx: &egui::Context,
-        work: impl FnOnce(&pipeline::Reporter) -> Event + Send + 'static,
-    ) {
-        self.busy = true;
-        self.progress = None;
-        self.error = None;
-        self.source = None;
-        self.notice.clear();
-        self.log.clear();
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        thread::spawn(move || {
-            let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
-            let result = work(&move |progress| {
-                let _ = progress_tx.send(Event::Progress(progress));
-                progress_ctx.request_repaint();
-            });
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-    }
-
-    fn load(&mut self, ctx: &egui::Context, source: Source) {
-        let retry = source.clone();
-        let settings = self.settings;
-        self.task(ctx, move |report| {
-            Event::Loaded((|| {
-                let session = pipeline::process(&source, settings, report)?;
-                let songs = pipeline::root().join("songs");
-                std::fs::create_dir_all(&songs)?;
-                let folder = tempfile::Builder::new().prefix("song-").tempdir_in(songs)?;
-                let mut progress = Transport::new().progress();
-                progress.loop_b = session.frames as u64;
-                let info = project::save(&folder.path().join("session.iem"), &session, progress)?;
-                let _ = folder.keep();
-                Ok(info)
-            })())
-        });
-        self.source = Some(retry);
-    }
-
-    fn open_demo(&mut self) {
-        self.save_progress();
-        self.install_session(Box::new(crate::demo::session()));
-        self.state.mute_mask.store(2, Relaxed);
-        self.state.solo_mask.store(0, Relaxed);
-        self.state.expanded.store(false, Relaxed);
-        self.notice = "Demo ready".into();
-    }
-
-    fn open_project(&mut self, ctx: &egui::Context) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Open IEM session")
-            .add_filter("IEM session", &["iem"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.open_path(ctx, path);
-    }
-
-    fn save_progress(&mut self) {
-        if let Some(project) = &self.project
-            && self.library.data.record(project, self.state.progress())
-        {
-            self.library.persist();
-        }
-    }
-
-    fn pause_for_load(&mut self) {
-        self.state.playing.store(false, Relaxed);
-        self.state.stop_sound_check();
-        self.save_progress();
-    }
-
-    fn open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.pause_for_load();
-        self.task(ctx, move |report| {
-            report(Progress {
-                stage: "Opening session",
-                line: path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                fraction: None,
-            });
-            Event::Opened(
-                project::load(&path)
-                    .map(|(session, progress, info)| (Box::new(session), progress, info)),
-            )
-        });
-    }
-
-    fn add_to_setlist(&mut self, ctx: &egui::Context) {
-        let Some(paths) = rfd::FileDialog::new()
-            .set_title("Add saved sessions to setlist")
-            .add_filter("IEM session", &["iem"])
-            .pick_files()
-        else {
-            return;
-        };
-        self.task(ctx, move |_| {
-            Event::Setlist(paths.iter().map(|path| project::inspect(path)).collect())
-        });
-    }
-
     fn setlist(&mut self, ui: &mut Ui) {
         ui.heading("Setlist");
         if ui
@@ -909,221 +583,6 @@ impl Studio {
             self.library.data.setlist.remove(index);
             self.library.persist();
         }
-    }
-
-    fn save_project(&mut self, ctx: &egui::Context, session: Arc<Session>, save_as: bool) {
-        let path = self
-            .project
-            .as_ref()
-            .filter(|_| !save_as)
-            .map(|p| p.path.clone())
-            .or_else(|| {
-                rfd::FileDialog::new()
-                    .set_title("Save IEM session")
-                    .set_file_name("Session.iem")
-                    .add_filter("IEM session", &["iem"])
-                    .save_file()
-            });
-        let Some(mut path) = path else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("iem");
-        }
-        self.save_progress();
-        let progress = self.state.progress();
-        self.task(ctx, move |report| {
-            report(Progress {
-                stage: "Saving session",
-                line: path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                fraction: None,
-            });
-            Event::Saved(project::save(&path, &session, progress))
-        });
-    }
-
-    fn install_session(&mut self, session: Box<Session>) {
-        self.state.install(Arc::from(session));
-        self.source = None;
-        self.project = None;
-        self.grid_edit = None;
-        self.grid_selected = None;
-        self.selected = None;
-        self.edit = None;
-        self.drag = None;
-        self.track = 0;
-        self.zoom = 1.0;
-        self.offset = 0.0;
-        self.export_path = None;
-    }
-
-    fn export(&mut self, ctx: &egui::Context, session: Arc<Session>) {
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Export to Reaper")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.task(ctx, move |report| {
-            Event::Export(export::export(&session, &session.markers, &folder, report))
-        });
-    }
-
-    fn update_markers(
-        &mut self,
-        ctx: &egui::Context,
-        session: Arc<Session>,
-        mut markers: Vec<Marker>,
-    ) {
-        self.selected = None;
-        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
-        self.task(ctx, move |report| {
-            Event::Cues(
-                pipeline::render_cues(&session, &markers, report).map(|audio| (markers, audio)),
-            )
-        });
-    }
-
-    fn remember_project(&mut self, project: SessionInfo) {
-        self.library.data.remember(&project);
-        self.library.data.record(&project, self.state.progress());
-        self.library.persist();
-        self.project = Some(project);
-        self.next_autosave = Instant::now() + AUTOSAVE_INTERVAL;
-    }
-
-    fn receive(&mut self, ctx: &egui::Context) {
-        if let Some(error) = self.library.errors.try_iter().last() {
-            self.library_error = Some(error);
-        }
-        while let Ok(event) = self.rx.try_recv() {
-            let result = match event {
-                Event::Outputs(result) => {
-                    self.outputs = Some(result);
-                    self.output_scan_pending = false;
-                    continue;
-                }
-                Event::Progress(progress) => {
-                    if self.log.len() >= 300 {
-                        self.log.remove(0);
-                    }
-                    self.log
-                        .push(format!("{}  {}", progress.stage, progress.line));
-                    self.progress = Some(progress);
-                    continue;
-                }
-                Event::Loaded(result) => result.map(|song| {
-                    self.library.data.songs.insert(0, song);
-                    self.library.persist();
-                    self.show_songs = true;
-                    self.show_setlist = false;
-                    self.notice = "Song ready in Songs".into();
-                }),
-                Event::Opened(result) => result.map(|(session, progress, project)| {
-                    self.save_progress();
-                    let progress = self.library.data.progress(&project).unwrap_or(progress);
-                    let frames = session.frames as u64;
-                    self.install_session(session);
-                    self.state.restore_progress(progress, frames);
-                    self.remember_project(project);
-                    self.notice = "Saved session opened".into();
-                }),
-                Event::Saved(result) => result.map(|project| {
-                    self.remember_project(project);
-                    self.notice = "Session saved".into();
-                }),
-                Event::Setlist(results) => {
-                    let mut error = None;
-                    for result in results {
-                        match result {
-                            Ok(project) => self.library.data.add(project),
-                            Err(failure) => {
-                                error.get_or_insert(failure);
-                            }
-                        }
-                    }
-                    self.library.persist();
-                    error.map_or(Ok(()), Err)
-                }
-                Event::Grid(result) => result.map(|session| {
-                    self.state.update_session(session);
-                    self.notice = "Click and cues updated · Save session to keep grid edits".into();
-                }),
-                Event::Cues(result) => result.map(|(markers, audio)| {
-                    if let Some(s) = self.state.session.load_full() {
-                        let mut updated = (*s).clone();
-                        updated.markers = markers;
-                        updated.waves[3] = session::wave(&audio);
-                        updated.tracks[3] = audio;
-                        self.state.update_session(Arc::new(updated));
-                    }
-                    self.notice = "Markers and cues updated".into();
-                }),
-                Event::Tempo(result) => result.map(|audio| {
-                    self.notice = format!("Practice speed: {}%", audio.percent);
-                    self.state.practice_audio.store(Some(Arc::new(audio)));
-                }),
-                Event::Export(result) => result.map(|path| {
-                    self.notice = "Reaper export ready".into();
-                    self.export_path = Some(path);
-                }),
-            };
-            self.busy = false;
-            self.progress = None;
-            self.error = result.err().map(|error| format!("{error:#}"));
-        }
-        if let Ok(error) = self.second_events.try_recv() {
-            self.disconnect_second_output();
-            self.notice = format!("Second output disconnected: {error}");
-        }
-        if let Ok(error) = self.audio_events.try_recv() {
-            #[cfg(windows)]
-            if let Some(PlaybackStream::Exclusive { frames, .. }) = self.stream.as_ref() {
-                let failed = *frames;
-                self.stream = None;
-                self.low_latency = failed < self.format.rate / 100;
-                if audio::requested_output(Some(&self.device))
-                    .and_then(|device| self.reopen_output(ctx, device, failed))
-                    .is_ok()
-                {
-                    if matches!(self.stream, Some(PlaybackStream::Shared { .. })) {
-                        self.notice = format!("Switched to shared audio: {error}");
-                    }
-                    return;
-                }
-            }
-            self.state.stop_sound_check();
-            self.state.playing.store(false, Relaxed);
-            self.stream = None;
-            self.state.live.main_rate.store(0, Relaxed);
-            self.device = "No output connected".into();
-            self.channels = 0;
-            self.audio_error = Some(format!("Reconnect via Output → Windows default. {error}"));
-        }
-    }
-
-    fn time(&self, s: &Session) -> f64 {
-        self.state.cursor.load(Relaxed) as f64 / f64::from(s.rate)
-    }
-
-    fn seek(&self, s: &Session, time: f64) {
-        self.state
-            .seek_to((time.clamp(0.0, s.duration()) * f64::from(s.rate)).round() as u64);
-    }
-
-    fn play(&self, s: &Session) {
-        if self.stream.is_none() || self.audio_error.is_some() {
-            return;
-        }
-        self.state.stop_sound_check();
-        if self.state.cursor.load(Relaxed) >= s.frames as u64 {
-            self.state.seek_to(0);
-        }
-        self.state.playing.fetch_xor(true, Relaxed);
     }
 
     fn keyboard(&self, ctx: &egui::Context, s: &Session) {
@@ -2712,6 +2171,12 @@ impl Studio {
 
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(bench) = &mut self.bench {
+            if bench.frame() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
         self.receive(ctx);
         self.drums.tick(ctx);
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
