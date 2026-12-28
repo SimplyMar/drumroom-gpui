@@ -75,7 +75,14 @@ impl Studio {
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .flatten();
-        if let Err(error) = audio::requested_output(preferred.as_deref())
+        // Open only the requested backend. An initial exclusive WASAPI
+        // stream would briefly claim the same hardware as ASIO4ALL.
+        if !std::env::args().any(|a| a == "--shared" || a == "--low-latency")
+            && let Ok(data) = std::fs::read(pipeline::root().join("asio.json"))
+            && let Ok(Some(name)) = serde_json::from_slice::<Option<String>>(&data)
+        {
+            app.asio(&ctx, name);
+        } else if let Err(error) = audio::requested_output(preferred.as_deref())
             .or_else(|_| audio::requested_output(None))
             .and_then(|output| app.switch_output(&ctx, output))
         {

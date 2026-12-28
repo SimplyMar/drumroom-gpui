@@ -3571,8 +3571,6 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 [[package]]
 name = "maolan-asio"
 version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1c08352937a4a2392be4e664f583ec8841a469d24408bfaecbf98442613ea11"
 dependencies = [
  "windows 0.62.2",
 ]

@@ -19,6 +19,10 @@ use windows_sys::Win32::System::Threading::{
 
 #[derive(Default)]
 pub struct Stats {
+    pub driver_alerts: AtomicU64,
+    pub latency: AtomicU32,
+    #[cfg(test)]
+    pub samples: Option<crossbeam_queue::ArrayQueue<(Instant, u64, f32)>>,
     pub frames: AtomicU32,
     pub callbacks: AtomicU64,
     pub late: AtomicU64,
@@ -117,12 +121,23 @@ fn run(
     let com = maolan_asio::com::initialize().map_err(|e| anyhow::anyhow!("ASIO COM: {e:?}"))?;
     let mut driver = Driver::open(&info, &com)?;
     ensure!(driver.channels()?.1 >= 2, "ASIO requires two outputs");
+    let rate = format.rate;
+    ensure!(
+        driver.can_sample_rate(rate as f64),
+        "Unsupported ASIO sample rate"
+    );
+    if driver.sample_rate()? != rate as f64 {
+        driver.set_sample_rate(rate as f64)?;
+    }
+    ensure!(
+        driver.sample_rate()? == rate as f64,
+        "Unexpected ASIO sample rate"
+    );
     let sizes = driver.buffer_sizes()?;
     ensure!(
         sizes.max > 0 && sizes.max <= 1_048_576,
         "Invalid ASIO buffer range"
     );
-    let rate = format.rate;
     let config = StreamConfig {
         sample_rate: rate as f64,
         buffer_size: if format.frames == 0 {
@@ -135,7 +150,11 @@ fn run(
     };
     let mut block = vec![0f32; sizes.max as usize * 2];
     let mut render = output_renderer::<f32>(2, rate, t.clone(), OutputBus::Main);
+    #[cfg(test)]
+    let meter = t.clone();
     let mut stream = driver.stream(&config, move |mut ctx| {
+        #[cfg(test)]
+        let now = Instant::now();
         let n = ctx.frames();
         if n * 2 > block.len() {
             for ch in 0..2 {
@@ -144,12 +163,20 @@ fn run(
             return;
         }
         render(&mut block[..n * 2]);
+        #[cfg(test)]
+        if let Some(samples) = &meter.stats.samples {
+            let ns = now.elapsed().as_nanos() as u64;
+            let peak = block[..n * 2].iter().fold(0f32, |a, x| a.max(x.abs()));
+            block[..n * 2].fill(0.);
+            let _ = samples.push((now, ns, peak));
+        }
         for ch in 0..2 {
             for (dst, pair) in ctx.output(ch).iter_mut().zip(block.as_chunks::<2>().0) {
                 *dst = pair[ch];
             }
         }
     })?;
+    t.stats.latency.store(0, Relaxed);
     let start = t.stats.callbacks.load(Relaxed);
     stream.start()?;
     let mut before = start;
@@ -170,8 +197,16 @@ fn run(
         }
         let events = stream.take_events();
         if events & (events::OVERLOAD | events::RESYNC_REQUESTED) != 0 {
-            t.stats.overload.fetch_add(1, Relaxed);
+            t.stats.driver_alerts.fetch_add(1, Relaxed);
         }
+        // ASIO4ALL may request a reset while negotiating its initial rate.
+        let startup_reset =
+            !running && name == "ASIO4ALL v2" && stream.current_sample_rate() == rate as f64;
+        let events = if startup_reset {
+            events & !events::RESET_REQUESTED
+        } else {
+            events
+        };
         ensure!(
             events
                 & (events::RESET_REQUESTED
@@ -185,7 +220,14 @@ fn run(
             before = count;
             last = Instant::now();
         }
-        if !running && count.wrapping_sub(start) >= 4 {
+        let ready_now = !running && count.wrapping_sub(start) >= 16;
+        if ready_now || events & events::LATENCIES_CHANGED != 0 {
+            t.stats.latency.store(
+                stream.latencies().map_or(0, |(_, out)| out.max(0) as u32),
+                Relaxed,
+            );
+        }
+        if ready_now {
             running = true;
             if ready.send(Ok(stream.buffer_size as u32)).is_err() {
                 break;

@@ -27,5 +27,5 @@ vst3-host = { version = "0.13.0", default-features = false }
 bytemuck = "1"
 wasapi = "0.28.0"
 
-maolan-asio = "=0.0.1"
+maolan-asio = { path = "vendor/maolan-asio" }
 windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_System_ProcessStatus"] }
